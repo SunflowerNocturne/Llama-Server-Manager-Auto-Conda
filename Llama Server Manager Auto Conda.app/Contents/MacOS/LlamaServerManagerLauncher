@@ -1,0 +1,255 @@
+#!/bin/bash
+set -euo pipefail
+
+APP_TITLE="Llama Server Manager"
+APP_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RES_DIR="$APP_ROOT/Resources"
+APP_PY="$RES_DIR/llama_server_manager.py"
+ENV_FILE="$RES_DIR/environment.yml"
+ENV_NAME="${LLAMA_SERVER_MANAGER_CONDA_ENV:-llama_server_manager}"
+VENV_DIR="${LLAMA_SERVER_MANAGER_VENV_DIR:-$HOME/.llama_server_manager_venv}"
+LOG_DIR="$HOME/Library/Logs"
+LOG_FILE="$LOG_DIR/llama_server_manager_launcher.log"
+mkdir -p "$LOG_DIR"
+exec >>"$LOG_FILE" 2>&1
+
+echo "===== $(date '+%Y-%m-%d %H:%M:%S') launch ====="
+echo "APP_ROOT=$APP_ROOT"
+echo "ENV_NAME=$ENV_NAME"
+echo "VENV_DIR=$VENV_DIR"
+echo "PATH=$PATH"
+
+notify() {
+  /usr/bin/osascript <<OSA >/dev/null 2>&1 || true
+  display notification $(printf '%q' "$2") with title $(printf '%q' "$1")
+OSA
+}
+
+log_command() {
+  local rendered=""
+  printf -v rendered '%q ' "$@"
+  echo "CMD: ${rendered% }"
+}
+
+show_error() {
+  local message="$1"
+  echo "ERROR: $message"
+  /usr/bin/osascript <<OSA >/dev/null 2>&1 || true
+  display dialog $(printf '%q' "$message") buttons {"OK"} default button "OK" with title $(printf '%q' "$APP_TITLE")
+OSA
+}
+
+find_conda_exe() {
+  local candidates=()
+
+  if [ -n "${CONDA_EXE:-}" ] && [ -x "${CONDA_EXE:-}" ]; then
+    echo "$CONDA_EXE"
+    return 0
+  fi
+
+  if command -v conda >/dev/null 2>&1; then
+    command -v conda
+    return 0
+  fi
+
+  candidates=(
+    "$HOME/miniconda3/bin/conda"
+    "$HOME/anaconda3/bin/conda"
+    "$HOME/mambaforge/bin/conda"
+    "$HOME/miniforge3/bin/conda"
+    "$HOME/opt/miniconda3/bin/conda"
+    "$HOME/.local/miniconda3/bin/conda"
+    "/opt/homebrew/Caskroom/miniconda/base/bin/conda"
+    "/opt/homebrew/anaconda3/bin/conda"
+    "/opt/miniconda3/bin/conda"
+    "/usr/local/Caskroom/miniconda/base/bin/conda"
+    "/usr/local/anaconda3/bin/conda"
+  )
+
+  local c
+  for c in "${candidates[@]}"; do
+    if [ -x "$c" ]; then
+      echo "$c"
+      return 0
+    fi
+  done
+
+  local search_roots=("$HOME" "/opt/homebrew" "/usr/local" "/opt")
+  local root=""
+  for root in "${search_roots[@]}"; do
+    [ -d "$root" ] || continue
+    c="$(find "$root" -maxdepth 4 -type f -path '*/bin/conda' 2>/dev/null | head -n 1 || true)"
+    if [ -n "$c" ] && [ -x "$c" ]; then
+      echo "$c"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+is_safe_python_with_tk() {
+  local py="$1"
+
+  [ -x "$py" ] || return 1
+  case "$py" in
+    /Library/Developer/CommandLineTools/*)
+      echo "Rejecting CLT Python: $py"
+      return 1
+      ;;
+  esac
+
+  "$py" - <<'PYCHK' >/dev/null 2>&1
+import platform
+import sys
+import tkinter
+from tkinter import filedialog, messagebox, ttk
+
+if platform.system() != "Darwin":
+    raise SystemExit(1)
+
+arch = platform.machine().lower()
+if arch not in {"arm64", "x86_64"}:
+    raise SystemExit(1)
+
+print(sys.executable)
+print(tkinter.TkVersion)
+PYCHK
+}
+
+run_app_with_python() {
+  local py="$1"
+  echo "Launching with Python: $py"
+  log_command "$py" "$APP_PY"
+  "$py" "$APP_PY" &
+  disown || true
+  exit 0
+}
+
+create_conda_env() {
+  echo "Creating conda env '$ENV_NAME' with python=3.11 + tk"
+  notify "$APP_TITLE" "正在创建首次运行所需的 conda 环境，可能需要几分钟。"
+  log_command conda create -y -n "$ENV_NAME" -c conda-forge python=3.11 tk
+  conda create -y -n "$ENV_NAME" -c conda-forge python=3.11 tk
+}
+
+try_launch_with_conda() {
+  local conda_exe="$1"
+  local conda_base=""
+
+  echo "Trying conda executable: $conda_exe"
+  log_command "$conda_exe" info --base
+  conda_base="$("$conda_exe" info --base 2>/dev/null || true)"
+  echo "Detected CONDA_BASE=$conda_base"
+  if [ -z "$conda_base" ] || [ ! -f "$conda_base/etc/profile.d/conda.sh" ]; then
+    echo "Missing conda.sh for base: $conda_base"
+    return 1
+  fi
+
+  # shellcheck disable=SC1090
+  source "$conda_base/etc/profile.d/conda.sh"
+
+  log_command conda env list
+  if ! conda env list | awk '{print $1}' | grep -qx "$ENV_NAME"; then
+    create_conda_env || return 1
+  else
+    echo "Found existing conda env '$ENV_NAME'"
+  fi
+
+  log_command conda run --no-capture-output -n "$ENV_NAME" python -
+  if ! conda run --no-capture-output -n "$ENV_NAME" python - <<'PYCHK' >/dev/null 2>&1
+import tkinter
+from tkinter import filedialog, messagebox, ttk
+print(tkinter.TkVersion)
+PYCHK
+  then
+    echo "Tkinter validation failed inside conda env '$ENV_NAME'"
+    return 1
+  fi
+
+  notify "$APP_TITLE" "正在启动应用。"
+  echo "Launching with conda env '$ENV_NAME'"
+  log_command conda run --no-capture-output -n "$ENV_NAME" python "$APP_PY"
+  conda run --no-capture-output -n "$ENV_NAME" python "$APP_PY" &
+  disown || true
+  exit 0
+}
+
+create_or_update_venv() {
+  local py="$1"
+  local venv_python="$VENV_DIR/bin/python"
+
+  echo "Preparing venv at $VENV_DIR using base Python: $py"
+  mkdir -p "$(dirname "$VENV_DIR")"
+  if [ ! -x "$venv_python" ]; then
+    log_command "$py" -m venv "$VENV_DIR"
+    "$py" -m venv "$VENV_DIR"
+  fi
+
+  if [ ! -x "$venv_python" ]; then
+    echo "venv python was not created at $venv_python"
+    return 1
+  fi
+
+  log_command "$venv_python" -m pip --version
+  "$venv_python" -m pip --version >/dev/null 2>&1 || true
+
+  log_command "$venv_python" -
+  "$venv_python" - <<'PYCHK' >/dev/null 2>&1
+import platform
+import tkinter
+from tkinter import filedialog, messagebox, ttk
+
+if platform.system() != "Darwin":
+    raise SystemExit(1)
+PYCHK
+}
+
+try_launch_with_venv() {
+  local py="$1"
+  local venv_python="$VENV_DIR/bin/python"
+
+  echo "Trying Python venv fallback with base interpreter: $py"
+  log_command "$py" -
+  if ! "$py" - <<'PYCHK' >/dev/null 2>&1
+import platform
+import tkinter
+from tkinter import filedialog, messagebox, ttk
+
+if platform.system() != "Darwin":
+    raise SystemExit(1)
+PYCHK
+  then
+    echo "Base Python does not provide tkinter, skipping venv fallback: $py"
+    return 1
+  fi
+
+  create_or_update_venv "$py" || return 1
+  notify "$APP_TITLE" "未找到可用 conda，改用本机 Python 自动创建 venv 启动。"
+  run_app_with_python "$venv_python"
+}
+
+CONDA_EXE_FOUND=""
+if CONDA_EXE_FOUND="$(find_conda_exe 2>/dev/null)"; then
+  if try_launch_with_conda "$CONDA_EXE_FOUND"; then
+    exit 0
+  fi
+  echo "Conda launch path failed."
+else
+  echo "No conda executable found."
+fi
+
+for py in /opt/homebrew/bin/python3 /usr/local/bin/python3 python3 /usr/bin/python3; do
+  if command -v "$py" >/dev/null 2>&1; then
+    PY_PATH="$(command -v "$py")"
+    echo "Checking fallback Python: $PY_PATH"
+    if is_safe_python_with_tk "$PY_PATH"; then
+      if try_launch_with_venv "$PY_PATH"; then
+        exit 0
+      fi
+    fi
+  fi
+done
+
+show_error "Llama Server Manager could not find a usable Python GUI runtime automatically.\n\nIt first looks for Conda installed either per-user or system-wide, then auto-creates the required env '$ENV_NAME' with python=3.11 + tk. If Conda is unavailable, it tries to create a venv from a safe local Python that already includes tkinter.\n\nPlease verify one of these:\n• Conda is installed in your user account or machine-wide\n• conda create -n $ENV_NAME -c conda-forge python=3.11 tk works in Terminal\n• Or install a non-CommandLineTools Python with tkinter so venv fallback can reuse it\n\nLauncher log:\n$LOG_FILE"
+exit 1

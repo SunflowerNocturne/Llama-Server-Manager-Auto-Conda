@@ -1,0 +1,6 @@
+name: llama_server_manager
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - tk

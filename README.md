@@ -25,11 +25,13 @@ This app smooths over that bootstrapping pain so you can focus on actually using
 
 ## What It Does
 
-- Starts and stops `llama-server` in `--models-dir` router mode
-- Scans local GGUF files and bundle folders
-- Recognizes `mmproj*.gguf` inside a bundle as the multimodal projector
-- Shows local model state and live server state in one UI
-- Lets you load, unload, and inspect models without manually typing server commands
+- Starts and stops `llama-server` in `--models-dir` router mode (with an optional zero-dependency local KV proxy on `:8080` → backend `:8089`)
+- Supports both OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) endpoints through the built-in KV proxy
+- Reads GGUF headers directly in Python to display each model's **Native Max Ctx** (plus a one-click `MAX` toggle or explicit `-c`, `-np`, `-kvu`, `-fa on`, KV type, and `-cram` controls)
+- Auto-configures **Speculative Decoding (`DFlash2` & `MTP`)** per model via `--models-preset`, with independent `DFlash2 / MTP` draft steps and external draft matching in `~/models_drafts`
+- Manages **Per-Session KV Cache Snapshots**: automatic first/last-message previews, custom session naming, `Save RAM -> SSD` / `Load SSD -> RAM` (`~/.llama_kv_cache`), permanent SSD retention until manual `Delete`, automatic `RAM TTL` expiry for unsaved RAM-only sessions, and Shift/Cmd multi-select delete
+- Scans local GGUF files and bundle folders, recognizing `mmproj*.gguf` inside a bundle as the multimodal projector
+- Shows local model state, RAM status, Sleep ETA, and live server state in one UI
 - Writes launcher logs with explicit `CMD:` lines for debugging startup behavior
 
 ## Runtime Setup Strategy
@@ -52,17 +54,23 @@ Recommended local layout:
 ~/models/
   Qwen3-Coder-Next-UD-Q6_K.gguf
 
-  Qwen3.5-35B-A3B-UD-Q6_K_XL/
-    Qwen3.5-35B-A3B-UD-Q6_K_XL.gguf
-    mmproj-F16.gguf
+  Qwen4-35B-A3B-UD-Q6_K_XL/
+    Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf
+    Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf
+    mmproj-BF16.gguf
+
+~/models_drafts/
+  dflash2-Qwen4-35B-A3B-Q8_0.gguf
+  mtp-gemma-4-31B-it.gguf
 ```
 
 Rules:
 
 - root-level `.gguf` files are treated as normal text models
 - subfolders are treated as model bundles
-- the first non-`mmproj*.gguf` file is treated as the main model
+- the first non-`mmproj*.gguf` / non-draft `.gguf` file is treated as the main model
 - `mmproj*.gguf` is treated as the multimodal projector
+- `dflash2-*.gguf` and `mtp-*.gguf` inside `~/models_drafts/` are auto-matched to target models by family tokens (supporting `auto` preferring DFlash2, `dflash2`, `mtp`, or `off`)
 
 ## Multimodal Note
 

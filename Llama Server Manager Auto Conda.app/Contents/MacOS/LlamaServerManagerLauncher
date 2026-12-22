@@ -120,8 +120,8 @@ PYCHK
 run_app_with_python() {
   local py="$1"
   echo "Launching with Python: $py"
-  log_command "$py" "$APP_PY"
-  "$py" "$APP_PY" &
+  log_command "$py" "$APP_PY" "$@"
+  "$py" "$APP_PY" "$@" &
   disown || true
   exit 0
 }
@@ -169,8 +169,8 @@ PYCHK
 
   notify "$APP_TITLE" "正在启动应用。"
   echo "Launching with conda env '$ENV_NAME'"
-  log_command conda run --no-capture-output -n "$ENV_NAME" python "$APP_PY"
-  conda run --no-capture-output -n "$ENV_NAME" python "$APP_PY" &
+  log_command conda run --no-capture-output -n "$ENV_NAME" python "$APP_PY" "$@"
+  conda run --no-capture-output -n "$ENV_NAME" python "$APP_PY" "$@" &
   disown || true
   exit 0
 }

@@ -7,7 +7,9 @@ The app is a lightweight macOS bundle:
 - `Contents/MacOS/LlamaServerManagerLauncher`
   Shell launcher that finds Conda or a safe Python runtime, then optionally creates a dedicated venv fallback.
 - `Contents/Resources/llama_server_manager.py`
-  Tk desktop UI and `llama-server` controller logic.
+  Tk desktop UI, GGUF metadata reader, speculative preset builder, and `llama-server` controller logic.
+- `Contents/Resources/kv_proxy.py`
+  Zero-dependency local HTTP/SSE proxy and RAM/SSD KV cache session store.
 - `Contents/Resources/environment.yml`
   Minimal environment definition used as reference.
 
@@ -26,7 +28,7 @@ The app is a lightweight macOS bundle:
 2. Verify the launcher shell syntax with:
    `bash -n "Llama Server Manager Auto Conda.app/Contents/MacOS/LlamaServerManagerLauncher"`
 3. Verify Python syntax with:
-   `python3 -m py_compile "Llama Server Manager Auto Conda.app/Contents/Resources/llama_server_manager.py"`
+   `python3 -m py_compile "Llama Server Manager Auto Conda.app/Contents/Resources/llama_server_manager.py" "Llama Server Manager Auto Conda.app/Contents/Resources/kv_proxy.py"`
 4. Run `scripts/package_release.sh`.
 
 ## Notes
